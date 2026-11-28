@@ -1,0 +1,287 @@
+[
+  {
+    "name": "list_files",
+    "description": "List a workspace directory.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_file",
+    "description": "Read a UTF-8 workspace file. Large files can be read in chunks with byte offset and limit (up to 16384).",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "write_file",
+    "description": "Atomically write a UTF-8 workspace file, up to 16 KiB. Parent directory must exist.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "make_directory",
+    "description": "Create a workspace directory. Parent must exist.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "run_command",
+    "description": "Run a bounded command. Programs: uname (standard short flags), uptime, date (no args), pwd, echo, sleep (0..10 seconds), true, false; ls (one workspace directory); cat/head/tail/wc/sort (one workspace file, stdin). No shell or arbitrary executable paths.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "shell",
+    "description": "Execute a POSIX shell script with real exit status, combined stdout/stderr and cancellation. Default cwd is workspace. This has the TV process account authority, not a sandbox. On TV use au_exec PATH ARGS to run a custom ELF through the loader, or au_bb APPLET ARGS. System executables may be run normally. Default timeout 30s; output cap16KiB. Do not access API credentials or make unrelated system changes.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Working directory, relative to workspace or absolute for shell tools."
+        },
+        "text": {
+          "type": "string",
+          "description": "POSIX shell script."
+        },
+        "stdin": {
+          "type": "string",
+          "description": "Optional stdin, up to 8192 UTF-8 bytes."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 600000
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "start_job",
+    "description": "Start a background shell job. Returns job ID; poll using read_job, cancel using stop_job. Four slots; completed slots can be reused. Jobs continue after a model turn, until deadline or CLI exit. Default120s, max600s; output cap16KiB.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Working directory, relative to workspace or absolute for shell tools."
+        },
+        "text": {
+          "type": "string",
+          "description": "POSIX shell script."
+        },
+        "stdin": {
+          "type": "string",
+          "description": "Optional stdin, up to 8192 UTF-8 bytes."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 600000
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "read_job",
+    "description": "Read background job state and captured output. program is the returned job ID such as job-1.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "stop_job",
+    "description": "Cancel a background job and its descendants. program is its job ID.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "system_info",
+    "description": "Read live system information. program selects kernel, memory, processes, devices, services, or service. For service, path is an exact systemd unit ID. No service changes.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "program": {
+          "type": "string",
+          "enum": [
+            "kernel",
+            "memory",
+            "processes",
+            "devices",
+            "services",
+            "service"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "program"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "find_files",
+    "description": "Recursively find workspace filenames matching glob text, e.g. *.c. path defaults to workspace root. Skips symlinks; bounded traversal.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_files",
+    "description": "Recursively search workspace UTF-8 text files for a literal text string. Returns path:line:excerpt. Skips symlinks, binary and >1MiB files; bounded traversal.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "edit_file",
+    "description": "Replace exactly one occurrence of old_text in a workspace UTF-8 file with text. Fails without changing file if absent or ambiguous. Preserves permissions; atomic replacement. old_text up to4096 bytes, replacement up to16384, file up to1MiB.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "old_text": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "old_text",
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

@@ -1,0 +1,16 @@
+/vendor/
+/local/
+__pycache__/
+
+# Agent handoffs, session notes and reports (personal/working notes, not published)
+/*.md
+!/README.md
+/userspace/
+# Claude TV GUI app: not verified yet (claude-core.* and tests are shared with DeepSeek, so they stay)
+/tools/claude-app/claude-app.c
+/tools/claude-app/claude-net.zig
+/tools/claude-app/build.sh
+/tools/claude-app/make-integration.py
+/tools/claude-app/make-previews.py
+# Local editor/preview config
+/.claude/

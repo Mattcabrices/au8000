@@ -1,0 +1,48 @@
+diff --git a/tools/tvui-prototype.c b/tools/tvui-prototype.c
+index fe92580..44cf330 100644
+--- a/tools/tvui-prototype.c
++++ b/tools/tvui-prototype.c
+@@ -257,6 +257,9 @@ static void on_key(uint32_t key,uint32_t state)
+         if(!state) gui_trigger_key=0;
+         return;
+     }
++    /* SIGCHLD does not wake the loop: reap an app that already exited before
++     * deciding, so its exit does not swallow or mislabel this key. */
++    if(gui_child && gui_tick()) dirty=1;
+     if(gui_child) {
+         if(state && (key==102 || key==172 || key==116)) running=0;
+         /* The launcher only receives keys while it holds focus, so the app has
+diff --git a/tools/tvui-gui.h b/tools/tvui-gui.h
+index 1ce8c66..2a3c367 100644
+--- a/tools/tvui-gui.h
++++ b/tools/tvui-gui.h
+@@ -15,6 +15,13 @@ static void gui_cancel(void)
+     snprintf(app_notice,sizeof app_notice,"Closing app...");
+     dirty=1;
+ }
++/* After the group leader is reaped, processes left in its group (a helper or
++ * a child that ignored SIGTERM) are the app's leftovers: end them. The group
++ * id cannot be reused while any member is alive, so probing first is safe. */
++static void gui_kill_leftovers(pid_t pgid)
++{
++    if(pgid>0 && kill(-pgid,0)==0) kill(-pgid,SIGKILL);
++}
+ static void gui_drain(void)
+ {
+     if(gui_output_fd<0) return;
+@@ -70,6 +77,7 @@ static int gui_tick(void)
+     if(!result || (result<0 && errno==EINTR))return 0;
+     gui_drain();
+     if(gui_output_fd>=0) { close(gui_output_fd);gui_output_fd=-1; }
++    if(result==gui_child) gui_kill_leftovers(gui_child);
+     gui_child=0;
+     gui_have_status=result>0;
+     gui_last_status=result>0 ? (WIFEXITED(status) ? WEXITSTATUS(status) :
+@@ -107,6 +115,7 @@ static void gui_cleanup(void)
+             struct timespec delay={0,10000000};nanosleep(&delay,NULL);
+         }
+         if(!reaped) { kill(-child,SIGKILL);kill(child,SIGKILL);waitpid(child,&status,0); }
++        gui_kill_leftovers(child);
+         gui_child=0;
+     }
+     if(gui_output_fd>=0) { close(gui_output_fd);gui_output_fd=-1; }

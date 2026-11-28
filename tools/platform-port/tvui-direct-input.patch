@@ -1,0 +1,117 @@
+Subject: [REVIEW ONLY] tvui: optional direct evdev input mode
+
+Adds --direct-input [--input-path DEV] to read the remote through the passive
+tools/platform-port/tvui-evdev backend. While active, wl_keyboard key events
+are ignored so one physical press produces one action; pointer and all other
+Wayland input are unchanged. Discovery keeps only the observed remote device
+names (MCE IR, wt61p807, Smart Control, Remote-Input); an explicit --input-path
+bypasses that filter. If no evdev device opens, the Wayland key path stays
+active instead of stranding the UI.
+
+Base: tools/tvui-prototype.c SHA-256 2e7bd01d9efc7a9c318aba66eed08706dcef2e64c94a36c7f78ed77d061905f8
+Integration: link tools/platform-port/tvui-evdev.c (the include resolves
+relative to tools/). Actual remote presses remain unverified until
+evdev-input-demo prints them on the TV.
+
+--- a/tools/tvui-prototype.c	2026-11-26 23:45:13.903399900 -0500
++++ b/tools/tvui-prototype.c	2026-11-26 23:45:13.923329300 -0500
+@@ -30,6 +30,7 @@
+ static void request_stop(int sig) { (void)sig; stop_requested = 1; }
+ 
+ #include "font8x8_basic.h"
++#include "platform-port/tvui-evdev.h"
+ 
+ #ifndef SYS_memfd_create
+ #define SYS_memfd_create 385
+@@ -220,6 +221,21 @@
+     }
+ }
+ 
++/* Optional direct input: read the remote through evdev instead of the
++ * compositor. Wayland key events are ignored while this is active so one
++ * physical press produces one action. Orphan releases/repeats are dropped. */
++static int direct_input;
++static int direct_active;
++static struct tvui_evdev_set input_set;
++
++static void on_evdev(void *ctx, const struct tvui_evdev_event *ev)
++{
++    (void)ctx;
++    if (ev->type != TVUI_EV_KEY || ev->orphan)
++        return;
++    on_key(ev->code, ev->value ? 1 : 0);
++}
++
+ static void handle_event(const unsigned char *msg, uint32_t size, uint32_t obj, uint32_t op)
+ {
+     /* An event shorter than its arguments is a protocol error, not something to skip. */
+@@ -284,6 +300,7 @@
+         buffer_busy[slot] = 0; buffer_releases++;
+     } else if (id_keyboard && obj == id_keyboard && op == 3) {
+         NEED(24);
++        if (direct_active) return; /* evdev owns keys in direct mode */
+         on_key(rd32(msg + 16), rd32(msg + 20));
+     }
+ #undef NEED
+@@ -537,6 +554,7 @@
+         fputs(out, stdout); puts("CONFIG_OK"); return 0;
+     }
+     const char *start_app = NULL, *config_path = NULL;
++    const char *input_path = NULL;
+     char socket_path[108];
+     const char *runtime = getenv("XDG_RUNTIME_DIR"), *display = getenv("WAYLAND_DISPLAY");
+     if (!display || !*display) display = "wayland-0";
+@@ -560,6 +578,10 @@
+             { max_seconds = atoi(argv[++i]); max_seconds_cli = 1; }
+         else if (!strcmp(argv[i], "--config") && i + 1 < argc)
+             config_path = argv[++i];
++        else if (!strcmp(argv[i], "--direct-input"))
++            direct_input = 1;
++        else if (!strcmp(argv[i], "--input-path") && i + 1 < argc)
++            input_path = argv[++i];
+     }
+     /* Precedence: explicit CLI option > --config file value > built-in default.
+      * No config file is read unless --config is given; nothing is ever written. */
+@@ -695,6 +717,25 @@
+         m_word(&m, STRIDE); m_word(&m, 0); /* opaque ARGB8888 */
+         if (m_send(&m, -1)) return 8;
+     }
++    if (direct_input) {
++        tvui_evdev_set_init(&input_set);
++        int devices;
++        if (input_path) {
++            devices = tvui_evdev_open_path(&input_set, input_path) == 0 ? 1 : 0;
++            if (!devices)
++                fprintf(stderr, "direct input: cannot open %s\n", input_path);
++        } else {
++            devices = tvui_evdev_discover(&input_set);
++            if (devices > 0)
++                devices = tvui_evdev_keep_remotes(&input_set);
++        }
++        direct_active = devices > 0;
++        printf("DIRECT_INPUT requested=1 active=%d devices=%d path=%s\n",
++               direct_active, devices, input_path ? input_path : "(discover)");
++        fflush(stdout);
++        if (!direct_active)
++            fprintf(stderr, "direct input unavailable; Wayland keys stay active\n");
++    }
+     struct timespec start, now;
+     clock_gettime(CLOCK_MONOTONIC, &start);
+     printf("AU8000 UI running\n");
+@@ -755,6 +796,8 @@
+         if (now.tv_sec - start.tv_sec >= max_seconds)
+             break;
+         if (terminal_tick()) dirty = 1;
++        if (direct_active && tvui_evdev_poll(&input_set, 0, on_evdev, NULL) < 0)
++            fprintf(stderr, "direct input poll failed\n");
+         if (pump(200) < 0) { protocol_failed = 1; break; }
+     }
+ 
+@@ -763,6 +806,7 @@
+         printf(removed > 0 ? "CONTROL_SOCKET_REMOVED %s\n" : "CONTROL_SOCKET_LEFT %s (path no longer our socket)\n",
+                control_path);
+     }
++    if (direct_input) tvui_evdev_close(&input_set);
+     terminal_leave();
+     apps_cleanup();
+     printf("RESULT focus=%d selected=%d frames=%u releases=%u backend=%s\n", focus, selected, frames_committed, buffer_releases, using_xdg ? "xdg-shell" : "wl_shell");

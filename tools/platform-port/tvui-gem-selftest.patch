@@ -1,0 +1,51 @@
+Subject: [REVIEW ONLY] tvui: vendor-GEM render selftest
+
+Adds an opt-in --gem-selftest mode that allocates a 1920x1080 vendor GEM
+buffer, maps it, renders the real clock/tiles UI into it, and verifies that
+UI pixels were written. No Wayland connection, display attachment or modeset.
+The hardened buffer API rejects overflow, non-byte bpp, live-handle reuse,
+short GEM_GET sizes and bad mmap offsets; see tools/platform-port/tvui-gem-buffer.h.
+
+Base: tools/tvui-prototype.c SHA-256 2e7bd01d9efc7a9c318aba66eed08706dcef2e64c94a36c7f78ed77d061905f8
+Integration: build with -I tools -I local/includes and link the header-only
+tools/platform-port/tvui-gem-buffer.h through this include.
+Not applied to the shared file; the verification copy is regenerated under
+local/platform-port/tvui-gem-build/.
+
+--- a/tools/tvui-prototype.c	2026-11-26 23:45:20.985548800 -0500
++++ b/tools/tvui-prototype.c	2026-11-26 23:45:21.012981300 -0500
+@@ -403,6 +403,7 @@
+ static void appctl_tvui_observe(const char *buf, size_t n);
+ #define TERM_OUTPUT_HOOK(b, n) appctl_tvui_observe((b), (n))
+ #include "tvui-terminal.h"
++#include "platform-port/tvui-gem-buffer.h"
+ #include "app-control/appctl-tvui.h"
+ #include "tvui-headless.h"
+ 
+@@ -530,6 +531,26 @@
+     }
+     if (argc > 1 && !strcmp(argv[1], "--list-apps")) { apps_list(); return 0; }
+     if (argc > 1 && !strcmp(argv[1], "--selftest-apps")) return apps_selftest();
++    if (argc > 1 && !strcmp(argv[1], "--gem-selftest")) {
++        tvui_gem_buffer gem;
++        int grc = tvui_gem_open(&gem, "/dev/dri/card0");
++        if (!grc) grc = tvui_gem_alloc(&gem, WIDTH, HEIGHT, 32);
++        if (!grc) grc = tvui_gem_map(&gem);
++        if (grc) {
++            printf("GEM_SELFTEST_FAIL stage_errno=%d (%s)\n", errno, strerror(errno));
++            tvui_gem_close(&gem);
++            return 1;
++        }
++        render((uint32_t *)gem.pixels);
++        size_t total = (size_t)WIDTH * HEIGHT, non_bg = 0;
++        uint32_t *gp = (uint32_t *)gem.pixels;
++        for (size_t i = 0; i < total; i++)
++            if (gp[i] != C_BG) non_bg++;
++        printf("GEM_SELFTEST size=%zu stride=%u non_bg=%zu first=%08x mid=%08x\n",
++               gem.size, gem.stride, non_bg, gp[0], gp[total / 2]);
++        tvui_gem_close(&gem);
++        return non_bg > 0 ? 0 : 2;
++    }
+     if (argc > 2 && !strcmp(argv[1], "--check-config")) {   /* validate only; no display needed */
+         struct au8_settings c; char cerr[256], out[AU8_SETTINGS_MAX_BYTES];
+         if (au8_settings_load(argv[2], &c, settings_app_ok, cerr, sizeof cerr)) { fprintf(stderr, "config: %s\n", cerr); return 2; }

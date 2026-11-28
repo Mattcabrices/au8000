@@ -1,0 +1,37 @@
+--- a/tools/system-panels/sysdata.c
++++ b/tools/system-panels/sysdata.c
+@@ -283,6 +283,9 @@
+ 
+ SYSDATA_API void sp_sampler_abort(struct sp_sampler *s)
+ {
++    /* the abandoned pass already advanced the /proc/stat baseline but not
++     * prev_pass_ms; drop CPU history so the next delta cannot be mislabelled */
++    if (s->pass_active) s->have_cpu = 0;
+     if (s->dir) closedir(s->dir);
+     s->dir = NULL;
+     s->pass_active = 0;
+@@ -469,7 +472,7 @@
+     struct sp_system *y = &s->work;
+     memset(y, 0, sizeof *y);
+     y->mono_ms = now_ms;
+-    y->interval_ms = s->have_cpu || s->nprev_proc ? now_ms - s->prev_pass_ms : 0;
++    y->interval_ms = (s->have_cpu || s->nprev_proc) && now_ms >= s->prev_pass_ms ? now_ms - s->prev_pass_ms : 0;
+     sp_collect_summary(s, y);
+     sp_collect_cpu(s, y, now_ms);
+     s->pass_active = 1;
+@@ -731,9 +734,12 @@
+         int tr;
+         if (sp_lr_open(s, &lr, "/ipv4-addrs")) { N->ipv4_status = (uint8_t)sp_src_from_errno(errno); return; }
+         while (sp_lr_line(&lr, buf, sizeof buf, &tr)) {
+-            char ifn[SP_NAME_MAX], ip[64]; int pfx; struct in_addr a;
+-            if (tr || sscanf(buf, "%31s %63s %d", ifn, ip, &pfx) != 3 || !sp_valid_ifname(ifn) ||
+-                inet_pton(AF_INET, ip, &a) != 1 || pfx < 0 || pfx > 32) { N->addr_bad++; continue; }
++            char ifn[SP_NAME_MAX], ip[64], pf[16], *pe = NULL; struct in_addr a;
++            sp_u64 pv = {0, 0};
++            if (!tr && sscanf(buf, "%31s %63s %15s", ifn, ip, pf) == 3) pv = sp_parse_u64(pf, &pe, 10);
++            if (!pv.ok || *pe || pv.v > 32 || !sp_valid_ifname(ifn) ||
++                inet_pton(AF_INET, ip, &a) != 1) { N->addr_bad++; continue; }
++            int pfx = (int)pv.v;
+             char txt[INET_ADDRSTRLEN];
+             inet_ntop(AF_INET, &a, txt, sizeof txt);
+             sp_add_addr(N, ifn, 4, txt, pfx, "");

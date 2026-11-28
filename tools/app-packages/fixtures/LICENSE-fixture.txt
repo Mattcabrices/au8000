@@ -1,0 +1,1 @@
+Fixture program for au-pkg tests. Copyright (c) 2026 AU8000 project. Released under MIT-0.

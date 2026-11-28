@@ -1,0 +1,24 @@
+Subject: [REVIEW ONLY] sdp-drm: route CMA dumb buffers to drm_gem_cma_mmap
+
+Proposed diagnostic, not applied, compiled, signed or deployed.
+
+Source: 21_DTV_NikeL / tztv-media-nike/sdp_drm_nike/sdp_drm_gem.c
+Reason: generic CMA dumb buffers have obj->driver_private == NULL, so
+sdp_drm_gem_mmap() skips the is_cma branch and sdp_gem_mmap_obj() returns
+-ENOMEM. This fallback sends those objects to the generic CMA mmap path.
+
+Blockers to building/deploying: <drm/drm_tztv.h> is missing from the GPL
+archive, the armv7l-tizen-linux-gnueabi- toolchain must be built from
+gcc.tar.gz, and UEP checks kernel-module signatures at load time.
+
+--- a/sdp_drm_gem.c
++++ b/sdp_drm_gem.c
+@@ -2419,6 +2419,8 @@
+ 	gem_priv = obj->driver_private;
+ 	if(gem_priv)
+ 		is_cma = sdp_drm_gem_is_cma_obj(gem_priv->flags);
++	else
++		is_cma = 1; /* CMA dumb buffers carry no sdp_drm_gem_priv */
+ 	
+ 	if(is_cma) {
+ 		mutex_unlock(&dev->struct_mutex);

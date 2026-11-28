@@ -1,0 +1,275 @@
+diff --git a/tools/tvui-prototype.c b/tools/tvui-prototype.c
+index 8a24a33..262aa6e 100644
+--- a/tools/tvui-prototype.c
++++ b/tools/tvui-prototype.c
+@@ -88,6 +88,11 @@ static int gui_start(const char *command,const char *id,const char *label);
+ static int gui_tick(void);
+ static void gui_cleanup(void);
+ static void direct_yield_to_gui(void);
++/* Wayland keyboard focus as last reported by enter/leave. Assumed held until a
++ * leave arrives, so compositors without focus events keep the old behaviour. */
++static int kbd_focus = 1;
++static unsigned direct_keys_unfocused;
++static void gui_cancel(void);
+ static int overview_key(uint32_t key, uint32_t state);
+ static struct timespec sel_at;
+ static int last_minute = -1;
+@@ -248,6 +253,9 @@ static void on_key(uint32_t key,uint32_t state)
+     }
+     if(gui_child) {
+         if(state && (key==102 || key==172 || key==116)) running=0;
++        /* The launcher only receives keys while it holds focus, so the app has
++         * not taken input (still starting, or never focused): Back cancels it. */
++        else if(state && (key==158 || key==174 || key==1)) gui_cancel();
+         return;
+     }
+     key_dispatch_code=state ? key : 0;
+@@ -262,12 +270,19 @@ static int direct_gui_handoff;
+ static char direct_path[64];
+ static struct tvui_evdev_set input_set;
+ static void direct_input_tick(void);
++static void direct_discard_queued(void);
+ static void direct_reset_keys(void);
+ static void on_evdev(void *ctx, const struct tvui_evdev_event *ev)
+ {
+     (void)ctx;
+     if (!direct_active) return;
+     if (ev->type==TVUI_EV_SYN && ev->code==3) direct_reset_keys();
++    if (ev->type==TVUI_EV_KEY && !ev->orphan && !kbd_focus) {
++        /* Another surface owns keyboard input (e.g. an app not started by this
++         * launcher): the raw reader must not drive the background launcher. */
++        direct_keys_unfocused++;
++        return;
++    }
+     if (ev->type==TVUI_EV_KEY && !ev->orphan) {
+         direct_key_events++;
+         on_key(ev->code,ev->value ? 1 : 0);
+@@ -347,8 +362,17 @@ static void handle_event(const unsigned char *msg, uint32_t size, uint32_t obj,
+     } else if (op == 0 && ((id_buffers[0] && obj == id_buffers[0]) || (id_buffers[1] && obj == id_buffers[1]))) {
+         int slot = obj == id_buffers[0] ? 0 : 1;
+         buffer_busy[slot] = 0; buffer_releases++;
++    } else if (id_keyboard && obj == id_keyboard && op == 1) {
++        NEED(20);
++        kbd_focus=1;
++        gui_trigger_key=0; /* keys pressed from here on are new presses */
++        /* Raw records already queued were pressed while another surface had
++         * focus (e.g. the Back that just closed it): never replay them here. */
++        direct_discard_queued();
+     } else if (id_keyboard && obj == id_keyboard && op == 2) {
+         NEED(16);
++        kbd_focus=0;
++        direct_reset_keys(); /* modifiers held while focus leaves are not stuck */
+         gui_trigger_key=0; /* child got focus; no queued launch key remains */
+     } else if (id_keyboard && obj == id_keyboard && op == 3) {
+         NEED(24);
+@@ -500,6 +524,17 @@ static void direct_input_tick(void)
+ /* A raw reader has no compositor focus. Yield it before a GUI app opens
+  * so the background launcher cannot also react to the foreground app's keys.
+  * Keep Wayland for the rest of this session; a new session may opt in again. */
++/* Drop raw records already readable (bounded: one poll batch); a dead device
++ * is handled by the next direct_input_tick() as usual. */
++static void direct_discard_queued(void)
++{
++    if (!direct_active || direct_polling) return;
++    direct_polling=1;
++    tvui_evdev_poll(&input_set,0,NULL,NULL);
++    direct_polling=0;
++    direct_reset_keys();
++}
++
+ static void direct_yield_to_gui(void)
+ {
+     if (!direct_active) return;
+diff --git a/tools/tvui-gui.h b/tools/tvui-gui.h
+index f183f75..d9f218c 100644
+--- a/tools/tvui-gui.h
++++ b/tools/tvui-gui.h
+@@ -1,87 +1,102 @@
+-/* Supervise a separate GUI app; its lifecycle does not depend on PTY job timing. */
+-#ifndef TVUI_GUI_H
+-#define TVUI_GUI_H
+-static int gui_output_fd=-1;
+-static void gui_drain(void)
+-{
+-    if(gui_output_fd<0) return;
+-    char data[1024];size_t total=0;
+-    while(total<16384) {
+-        ssize_t n=read(gui_output_fd,data,sizeof data);
+-        if(n>0) { appctl_tvui_observe(data,(size_t)n);total+=(size_t)n; }
+-        else if(!n) { close(gui_output_fd);gui_output_fd=-1;break; }
+-        else if(errno==EINTR) continue;
+-        else if(errno==EAGAIN || errno==EWOULDBLOCK) break;
+-        else { close(gui_output_fd);gui_output_fd=-1;break; }
+-    }
+-}
+-static int gui_start(const char *command,const char *id,const char *label)
+-{
+-    if(gui_child) { snprintf(app_notice,sizeof app_notice,"An app is already running.");return 0; }
+-    int output[2];
+-    if(pipe(output)) { snprintf(app_notice,sizeof app_notice,"Could not open app output.");return 0; }
+-    fcntl(output[0],F_SETFD,FD_CLOEXEC);fcntl(output[1],F_SETFD,FD_CLOEXEC);
+-    pid_t child=fork();
+-    if(child==0) {
+-        setpgid(0,0);
+-        close(output[0]);dup2(output[1],1);dup2(output[1],2);close(output[1]);
+-        int sink=open("/dev/null",O_RDONLY);
+-        if(sink>=0) { dup2(sink,0);if(sink>2)close(sink); }
+-        execl("/bin/sh","sh","-c",command,(char *)NULL);_exit(127);
+-    }
+-    close(output[1]);
+-    if(child<0) { close(output[0]);snprintf(app_notice,sizeof app_notice,"Could not start app.");return 0; }
+-    setpgid(child,child);
+-    gui_child=child;gui_output_fd=output[0];
+-    fcntl(gui_output_fd,F_SETFL,fcntl(gui_output_fd,F_GETFL)|O_NONBLOCK);
+-    snprintf(gui_app_id,sizeof gui_app_id,"%s",id);
+-    gui_have_status=0;gui_trigger_key=key_dispatch_code;
+-    direct_yield_to_gui();
+-    if(term_is_active()) terminal_leave();
+-    snprintf(app_notice,sizeof app_notice,"%s is running. Back returns to Apps.",label);
+-    panel=4;dirty=1;
+-    return 1;
+-}
+-static int gui_tick(void)
+-{
+-    if(!gui_child) return 0;
+-    gui_drain();
+-    int status=0;pid_t result=waitpid(gui_child,&status,WNOHANG);
+-    if(!result || (result<0 && errno==EINTR))return 0;
+-    gui_drain();
+-    if(gui_output_fd>=0) { close(gui_output_fd);gui_output_fd=-1; }
+-    gui_child=0;
+-    gui_have_status=result>0;
+-    gui_last_status=result>0 ? (WIFEXITED(status) ? WEXITSTATUS(status) :
+-                        WIFSIGNALED(status) ? 128+WTERMSIG(status) : 255) : 255;
+-    if(gui_last_status==0)
+-        snprintf(app_notice,sizeof app_notice,"App closed. Choose another app.");
+-    else
+-        snprintf(app_notice,sizeof app_notice,"App could not continue (code %d). Output is available from the PC.",gui_last_status);
+-    panel=4;dirty=1;
+-    /* Samsung needs explicit activation when a separate fullscreen surface
+-     * closes. Standard compositors manage their own focus return. */
+-    if(id_policy && id_surface && running) {
+-        struct msg message;m_init(&message,id_policy,2);m_word(&message,id_surface);
+-        if(m_send(&message,-1)) { protocol_failed=1;running=0; }
+-    }
+-    return 1;
+-}
+-static void gui_cleanup(void)
+-{
+-    if(gui_child) {
+-        pid_t child=gui_child;int status;
+-        kill(-child,SIGTERM);kill(child,SIGTERM);
+-        int reaped=0;
+-        for(int i=0;i<20;i++) {
+-            if(waitpid(child,&status,WNOHANG)==child) { reaped=1;break; }
+-            struct timespec delay={0,10000000};nanosleep(&delay,NULL);
+-        }
+-        if(!reaped) { kill(-child,SIGKILL);kill(child,SIGKILL);waitpid(child,&status,0); }
+-        gui_child=0;
+-    }
+-    if(gui_output_fd>=0) { close(gui_output_fd);gui_output_fd=-1; }
+-    gui_trigger_key=0;
+-}
+-#endif
++/* Supervise a separate GUI app; its lifecycle does not depend on PTY job timing. */
++#ifndef TVUI_GUI_H
++#define TVUI_GUI_H
++static int gui_output_fd=-1;
++static int gui_cancelled;
++/* Back on the launcher while an app has not taken focus: stop it (gui_tick reaps). */
++static void gui_cancel(void)
++{
++    if(!gui_child || gui_cancelled) return;
++    gui_cancelled=1;
++    kill(-gui_child,SIGTERM);kill(gui_child,SIGTERM);
++    snprintf(app_notice,sizeof app_notice,"Closing app...");
++    dirty=1;
++}
++static void gui_drain(void)
++{
++    if(gui_output_fd<0) return;
++    char data[1024];size_t total=0;
++    while(total<16384) {
++        ssize_t n=read(gui_output_fd,data,sizeof data);
++        if(n>0) { appctl_tvui_observe(data,(size_t)n);total+=(size_t)n; }
++        else if(!n) { close(gui_output_fd);gui_output_fd=-1;break; }
++        else if(errno==EINTR) continue;
++        else if(errno==EAGAIN || errno==EWOULDBLOCK) break;
++        else { close(gui_output_fd);gui_output_fd=-1;break; }
++    }
++}
++static int gui_start(const char *command,const char *id,const char *label)
++{
++    if(gui_child) { snprintf(app_notice,sizeof app_notice,"An app is already running.");return 0; }
++    int output[2];
++    if(pipe(output)) { snprintf(app_notice,sizeof app_notice,"Could not open app output.");return 0; }
++    fcntl(output[0],F_SETFD,FD_CLOEXEC);fcntl(output[1],F_SETFD,FD_CLOEXEC);
++    pid_t child=fork();
++    if(child==0) {
++        setpgid(0,0);
++        close(output[0]);dup2(output[1],1);dup2(output[1],2);close(output[1]);
++        int sink=open("/dev/null",O_RDONLY);
++        if(sink>=0) { dup2(sink,0);if(sink>2)close(sink); }
++        execl("/bin/sh","sh","-c",command,(char *)NULL);_exit(127);
++    }
++    close(output[1]);
++    if(child<0) { close(output[0]);snprintf(app_notice,sizeof app_notice,"Could not start app.");return 0; }
++    setpgid(child,child);
++    gui_child=child;gui_output_fd=output[0];
++    fcntl(gui_output_fd,F_SETFL,fcntl(gui_output_fd,F_GETFL)|O_NONBLOCK);
++    snprintf(gui_app_id,sizeof gui_app_id,"%s",id);
++    gui_have_status=0;gui_cancelled=0;gui_trigger_key=key_dispatch_code;
++    direct_yield_to_gui();
++    if(term_is_active()) terminal_leave();
++    snprintf(app_notice,sizeof app_notice,"%s is running. Back returns to Apps.",label);
++    panel=4;dirty=1;
++    return 1;
++}
++static int gui_tick(void)
++{
++    if(!gui_child) return 0;
++    gui_drain();
++    int status=0;pid_t result=waitpid(gui_child,&status,WNOHANG);
++    if(!result || (result<0 && errno==EINTR))return 0;
++    gui_drain();
++    if(gui_output_fd>=0) { close(gui_output_fd);gui_output_fd=-1; }
++    gui_child=0;
++    gui_have_status=result>0;
++    gui_last_status=result>0 ? (WIFEXITED(status) ? WEXITSTATUS(status) :
++                        WIFSIGNALED(status) ? 128+WTERMSIG(status) : 255) : 255;
++    /* The launch key's release may have gone to the app with no leave event;
++     * a key pressed after the app is gone is always a new press. */
++    gui_trigger_key=0;
++    if(gui_cancelled)
++        snprintf(app_notice,sizeof app_notice,"App closed before it took input.");
++    else if(gui_last_status==0)
++        snprintf(app_notice,sizeof app_notice,"App closed. Choose another app.");
++    else
++        snprintf(app_notice,sizeof app_notice,"App could not continue (code %d). Output is available from the PC.",gui_last_status);
++    panel=4;dirty=1;
++    /* Samsung needs explicit activation when a separate fullscreen surface
++     * closes. Standard compositors manage their own focus return. */
++    if(id_policy && id_surface && running) {
++        struct msg message;m_init(&message,id_policy,2);m_word(&message,id_surface);
++        if(m_send(&message,-1)) { protocol_failed=1;running=0; }
++    }
++    return 1;
++}
++static void gui_cleanup(void)
++{
++    if(gui_child) {
++        pid_t child=gui_child;int status;
++        kill(-child,SIGTERM);kill(child,SIGTERM);
++        int reaped=0;
++        for(int i=0;i<20;i++) {
++            if(waitpid(child,&status,WNOHANG)==child) { reaped=1;break; }
++            struct timespec delay={0,10000000};nanosleep(&delay,NULL);
++        }
++        if(!reaped) { kill(-child,SIGKILL);kill(child,SIGKILL);waitpid(child,&status,0); }
++        gui_child=0;
++    }
++    if(gui_output_fd>=0) { close(gui_output_fd);gui_output_fd=-1; }
++    gui_trigger_key=0;
++}
++#endif
+ 

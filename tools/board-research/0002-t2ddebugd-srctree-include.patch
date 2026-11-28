@@ -1,0 +1,45 @@
+Subject: [REVIEW ONLY] kernel: use $(srctree) for t2ddebugd includes
+
+Samsung's 4.1.10 tree adds relative -Ikernel/t2ddebugd/... flags in three
+Makefiles. Those work for an in-tree build but fail in an out-of-tree (O=) build,
+where the relative path resolves under the build directory. Use $(srctree) so
+both build styles find t2ddebugd/t2ddebugd.h.
+
+Base: linux-4.1.10 from 21_DTV_NikeL (SHA-256 of archive
+5124065508a6082f064c16086f708d7891d30ec07b307ab224b94464fd58b3d2).
+Not applied to the source tree during the recorded build; the build used an
+absolute KCFLAGS include workaround instead.
+
+--- a/Makefile	2026-11-27 00:01:04.169286800 -0500
++++ b/Makefile	2026-11-27 00:01:04.189794900 -0500
+@@ -914,9 +914,9 @@
+ 
+ 
+ #for t2ddebugd
+-T2DDBGINCLUDE     := -Ikernel/t2ddebugd\
+-		-Ikernel/t2ddebugd/include \
+-		-Ikernel/t2ddebugd/include/t2ddebugd
++T2DDBGINCLUDE     := -I$(srctree)/kernel/t2ddebugd\
++		-I$(srctree)/kernel/t2ddebugd/include \
++		-I$(srctree)/kernel/t2ddebugd/include/t2ddebugd
+ 
+ LINUXINCLUDE    += $(T2DDBGINCLUDE)
+ export LINUXINCLUDE
+--- a/drivers/tty/Makefile	2026-11-27 00:01:04.376059200 -0500
++++ b/drivers/tty/Makefile	2026-11-27 00:01:04.405763100 -0500
+@@ -35,5 +35,5 @@
+ obj-y += ipwireless/
+ 
+ ifdef CONFIG_T2D_DEBUGD
+-ccflags-$(CONFIG_TTY) += -Ikernel/t2ddebugd/include
++ccflags-$(CONFIG_TTY) += -I$(srctree)/kernel/t2ddebugd/include
+ endif
+--- a/kernel/t2ddebugd/Makefile	2026-11-27 00:01:04.605009500 -0500
++++ b/kernel/t2ddebugd/Makefile	2026-11-27 00:01:04.627404800 -0500
+@@ -1,5 +1,5 @@
+ #Add for T2DDEBUGD
+ 
+-EXTRA_CFLAGS += -Ikernel/t2ddebugd/include/t2ddebugd
++EXTRA_CFLAGS += -I$(srctree)/kernel/t2ddebugd/include/t2ddebugd
+ 
+ obj-$(CONFIG_T2D_DEBUGD)   += t2ddbg-core.o

@@ -1,0 +1,164 @@
+diff --git a/tools/app-control/appctl-tvui.h b/tools/app-control/appctl-tvui.h
+index 502ddf1..415ee1e 100644
+--- a/tools/app-control/appctl-tvui.h
++++ b/tools/app-control/appctl-tvui.h
+@@ -63,9 +63,9 @@ static pid_t appctl_tvui_busy(void)
+ 
+ static const char *appctl_tvui_panel_name(void)
+ {
+-    static const char *names[] = {"overview", "console", "network", "system", "apps", "files"};
++    static const char *names[] = {"overview", "console", "network", "system", "apps", "files", "streaming"};
+     if (panel == 1 && term_is_active()) return "terminal";
+-    return panel >= 0 && panel <= 5 ? names[panel] : "unknown";
++    return panel >= 0 && panel <= 6 ? names[panel] : "unknown";
+ }
+ 
+ /* Appends key=value with control characters replaced, bounded by cap. */
+diff --git a/tools/tvui-apps.h b/tools/tvui-apps.h
+index ba69129..df83793 100644
+--- a/tools/tvui-apps.h
++++ b/tools/tvui-apps.h
+@@ -9,10 +9,12 @@ struct native_app {
+     const char *id, *label, *description;
+     int panel_id;
+ };
+-#define BUILTIN_APP_COUNT 6
++#define BUILTIN_APP_COUNT 7
++#define APPS_PAGE 6   /* rows per Apps page; independent of the built-in count */
+ static struct native_app app_catalog[BUILTIN_APP_COUNT + PKG_LIMIT] = {
+     {"files", "FILES", "Browse folders and preview text files.", 5},
+     {"browser", "INTERNET", "Open the installed Samsung browser. Leaves this interface.", 0},
++    {"streaming", "STREAMING", "Netflix, YouTube, Prime Video and other installed services.", 6},
+     {"console", "CONSOLE", "Commands and system utilities.", 1},
+     {"terminal", "TERMINAL", "Interactive shell with remote command shortcuts.", 1},
+     {"network", "NETWORK", "Connection status and interface addresses.", 2},
+@@ -44,50 +46,64 @@ static struct timespec browser_start;
+  * State names (file_path, file_preview, file_preview_offset, ...) are kept. */
+ #include "files-workspace/files-app.h"
+ 
+-static void browser_open(void)
++/* Hand off to an installed Samsung/Tizen app (browser, streaming services):
++ * `app_launcher -u 5001 -s APPID`, then the launcher exits on success so the
++ * app owns the screen. browser_child tracks the launcher run for any app. */
++static char bridge_label[40] = "Browser", bridge_tag[96] = "browser";
++static const char *app_launcher_path(void);
++/* title: shown while opening; label: failure notices; tag: start error and APP_HANDOFF line. */
++static void tizen_app_open(const char *appid, const char *title, const char *label, const char *tag)
+ {
+     if (browser_child) return;
++    snprintf(bridge_label, sizeof bridge_label, "%s", label);
++    snprintf(bridge_tag, sizeof bridge_tag, "%s", tag);
+     browser_child = fork();
+     if (browser_child == 0) {
+         setpgid(0, 0);
+-        /* Do not inherit the session output pipes into a long-lived browser. */
++        /* Do not inherit the session output pipes into a long-lived app. */
+         int sink = open("/dev/null", O_RDWR);
+         if (sink >= 0) { dup2(sink, 0); dup2(sink, 1); dup2(sink, 2); if (sink > 2) close(sink); }
+-        execl("/usr/bin/app_launcher", "app_launcher", "-u", "5001", "-s", "org.tizen.browser", (char *)NULL);
++        execl(app_launcher_path(), "app_launcher", "-u", "5001", "-s", appid, (char *)NULL);
+         _exit(127);
+     }
+-    if (browser_child < 0) { browser_child = 0; snprintf(app_notice, sizeof app_notice, "Could not start browser: %s", strerror(errno)); return; }
++    if (browser_child < 0) { browser_child = 0; snprintf(app_notice, sizeof app_notice, "Could not start %s: %s", bridge_tag, strerror(errno)); return; }
+     setpgid(browser_child, browser_child);
+     clock_gettime(CLOCK_MONOTONIC, &browser_start);
+-    snprintf(app_notice, sizeof app_notice, "Opening Internet...");
++    snprintf(app_notice, sizeof app_notice, "Opening %s...", title);
+ }
++static void browser_open(void) { tizen_app_open("org.tizen.browser", "Internet", "Browser", "browser"); }
++
++/* Streaming-service panel (6); uses tizen_app_open(). */
++#include "media-bridge/tvui-streaming.h"
+ 
+ static void apps_tick(void)
+ {
++    if (streaming_tick()) dirty = 1;
+     if (!browser_child) return;
+     int status = 0;
+     pid_t result = waitpid(browser_child, &status, WNOHANG);
+     if (result == browser_child) {
+         browser_child = 0;
+         if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+-            /* Release our fullscreen surface so the browser can take focus. */
+-            printf("APP_HANDOFF browser launch accepted\n"); fflush(stdout); running = 0;
+-        } else snprintf(app_notice, sizeof app_notice, "Browser launch failed. Press Enter to retry.");
++            /* Release our fullscreen surface so the app can take focus. */
++            printf("APP_HANDOFF %s launch accepted\n", bridge_tag); fflush(stdout); running = 0;
++        } else snprintf(app_notice, sizeof app_notice, "%s launch failed. Press Enter to retry.", bridge_label);
+         dirty = 1;
+     } else if (result < 0) {
+-        browser_child = 0; snprintf(app_notice, sizeof app_notice, "Browser launcher status unavailable."); dirty = 1;
++        browser_child = 0; snprintf(app_notice, sizeof app_notice, "%s launcher status unavailable.", bridge_label); dirty = 1;
+     } else {
+         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+         if (now.tv_sec - browser_start.tv_sec >= 8) {
+             kill(-browser_child, SIGKILL); kill(browser_child, SIGKILL);
+             waitpid(browser_child, NULL, 0); browser_child = 0;
+-            snprintf(app_notice, sizeof app_notice, "Browser launcher timed out."); dirty = 1;
++            snprintf(app_notice, sizeof app_notice, "%s launcher timed out.", bridge_label); dirty = 1;
+         }
+     }
+ }
+ 
+ static void apps_cleanup(void)
+ {
++    streaming_cleanup();
+     if (browser_child) {
+         kill(-browser_child, SIGKILL); kill(browser_child, SIGKILL);
+         waitpid(browser_child, NULL, 0); browser_child = 0;
+@@ -109,6 +125,7 @@ static int apps_start(const char *id)
+             return 0;
+         }
+         if (!app_catalog[i].panel_id) { panel = 4; browser_open(); }
++        else if (app_catalog[i].panel_id == 6) streaming_open();
+         else { panel = app_catalog[i].panel_id; if (panel == 5 && !files_load(files_start_dir)) files_load("/"); if (!strcmp(id, "terminal")) terminal_enter(); }
+         dirty = 1; return 1;
+     }
+@@ -117,10 +134,12 @@ static int apps_start(const char *id)
+ 
+ static int apps_key(uint32_t key, uint32_t state)
+ {
+-    if (panel != 4 && panel != 5) return 0;
++    if (panel != 4 && panel != 5 && panel != 6) return 0;
+     if (!state) return 1;
+     if (key == 102 || key == 172 || key == 116) { running = 0; return 1; }
+-    if (panel == 4) {
++    if (panel == 6) {
++        streaming_key(key);
++    } else if (panel == 4) {
+         if (key == 158 || key == 174 || key == 1) panel = 0;
+         else if (!browser_child && (key == 103 || key == 105)) app_focus = (app_focus + APP_COUNT - 1) % APP_COUNT;
+         else if (!browser_child && (key == 108 || key == 106)) app_focus = (app_focus + 1) % APP_COUNT;
+@@ -171,17 +190,18 @@ static void apps_text(uint32_t *fb, const char *text, int y, int max_lines)
+ static void apps_render(uint32_t *fb)
+ {
+     fill_rect(fb, 0, 0, WIDTH, HEIGHT, C_BG);
++    if (panel == 6) { streaming_render(fb); return; }
+     draw_text(fb, 90, 70, 4, panel == 4 ? "APPS" : "FILES", C_FOCUS);
+     if (panel == 4) {
+-        int page_start = (app_focus / BUILTIN_APP_COUNT) * BUILTIN_APP_COUNT;
+-        if (APP_COUNT > BUILTIN_APP_COUNT) {
++        int page_start = (app_focus / APPS_PAGE) * APPS_PAGE;
++        if (APP_COUNT > APPS_PAGE) {
+             char page[64];
+-            int last=page_start+BUILTIN_APP_COUNT;
++            int last=page_start+APPS_PAGE;
+             if (last>APP_COUNT) last=APP_COUNT;
+             snprintf(page,sizeof page,"%d-%d OF %d",page_start+1,last,APP_COUNT);
+             draw_text(fb,1400,85,2,page,C_DIM);
+         }
+-        for (int i = page_start; i < APP_COUNT && i < page_start + BUILTIN_APP_COUNT; i++) {
++        for (int i = page_start; i < APP_COUNT && i < page_start + APPS_PAGE; i++) {
+             int y = 170 + (i-page_start) * 110, chosen = i == app_focus;
+             fill_rect(fb, 75, y - 15, WIDTH - 150, 90, chosen ? C_FOCUS : C_PANEL);
+             draw_text(fb, 100, y, 3, app_catalog[i].label, chosen ? C_ON_FOCUS : C_TEXT);
+@@ -198,7 +218,7 @@ static void apps_list(void)
+ {
+     for (int i = 0; i < APP_COUNT; i++)
+         printf("%s\t%s\t%s\n", app_catalog[i].id, app_catalog[i].label,
+-            app_catalog[i].panel_id ? "native" : "tizen-bridge");
++            !app_catalog[i].panel_id ? "tizen-bridge" : app_catalog[i].panel_id == 6 ? "tizen-bridge-list" : "native");
+ }
+ 
+ static int apps_selftest(void)
