@@ -14,3 +14,6 @@ __pycache__/
 /tools/claude-app/make-previews.py
 # Local editor/preview config
 /.claude/
+
+# Personal website content (served from the TV, not part of the project)
+/tools/web-server/site/
